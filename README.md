@@ -6,7 +6,7 @@ A command-line tool for safely reading and editing Keycloak group attributes whe
 
 ## Disclaimer
 
-This tool was written collaboratively with AI: Claud Code - Claude Sonnet 4.6
+This tool was written collaboratively with AI: Claude Code - Claude Sonnet 4.6 / Claude Opus 4.6
 
 ---
 
@@ -66,29 +66,55 @@ Fetches the current group JSON from Keycloak and prints it. Saves it to a timest
 
 ```bash
 # Top-level group by path — writes mygroup_202402201430.json
-keycloak_attribute_editor.py --group-path /mygroup
+keycloak_group_attribute_editor.py --group-path /mygroup
 
 # Subgroup (any depth)
-keycloak_attribute_editor.py --group-path /ParentGroup/ChildGroup
-keycloak_attribute_editor.py --group-path /ParentGroup/ChildGroup/GrandChildGroup
+keycloak_group_attribute_editor.py --group-path /ParentGroup/ChildGroup
+keycloak_group_attribute_editor.py --group-path /ParentGroup/ChildGroup/GrandChildGroup
 
 # Direct access by UUID (fastest — copy the 'id' field from any exported JSON)
-keycloak_attribute_editor.py --group-id 658b8299-8e37-42ee-b736-a7742faf2a34
+keycloak_group_attribute_editor.py --group-id 658b8299-8e37-42ee-b736-a7742faf2a34
 
 # Interactive search by partial name
-keycloak_attribute_editor.py --group-search bioimaging
+keycloak_group_attribute_editor.py --group-search bioimaging
 
 # Override output filename
-keycloak_attribute_editor.py --group-path /mygroup --out mygroup_current.json
+keycloak_group_attribute_editor.py --group-path /mygroup --out mygroup_current.json
 
 # Print only, no file written
-keycloak_attribute_editor.py --group-path /mygroup --no-out
+keycloak_group_attribute_editor.py --group-path /mygroup --no-out
 
 # Also show the current user's permission level for this group
-keycloak_attribute_editor.py --group-path /mygroup --show-access
+keycloak_group_attribute_editor.py --group-path /mygroup --show-access
 ```
 
-> **Note on the `access` block:** Keycloak includes an `access` object in the group response showing the calling account's current permissions (e.g. `manage`, `manageMembers`). This block is **always stripped from saved files** — it reflects who is running the script, not the group definition itself, so including it would cause false diffs and corrupt round-trips. Use `--show-access` to view it on screen.
+> **Note on stripped fields:** Two keys are **always stripped from exported/saved JSON files** and from the PUT payload sent to Keycloak:
+>
+> - **`access`** — reflects the calling account's permissions, not the group definition. Including it would cause false diffs and corrupt round-trips. Use `--show-access` to view it on screen.
+> - **`subGroups`** — child groups cannot be created or modified via the parent group's PUT endpoint. Sending `subGroups` in the payload can cause unintended side effects. If the group has children, a tree is printed in the terminal so you can see them; edit each child separately by targeting it with `--group-path` or `--group-id`.
+
+### Subgroups
+
+When a group has child groups, the script displays a tree in the terminal:
+
+```
+=== Subgroups of 'ParentGroup' ===
+  (subGroups are stripped from exported JSON — edit each child separately)
+  ├── ChildGroup1  a1b2c3d4-...
+  │   ├── GrandChild1  e5f6g7h8-...
+  │   └── GrandChild2  i9j0k1l2-...
+  └── ChildGroup2  m3n4o5p6-...
+```
+
+To edit a child group, target it directly:
+
+```bash
+# By path
+keycloak_group_attribute_editor.py --group-path /ParentGroup/ChildGroup1
+
+# By UUID (copy the id shown in the tree)
+keycloak_group_attribute_editor.py --group-id a1b2c3d4-...
+```
 
 ### Mode 2 — Dry-run
 
@@ -97,7 +123,7 @@ Reads the current group from Keycloak, compares it against a local JSON file, an
 The target group is identified by the **`id` field inside the `--in` file** — do not pass `--group-path`, `--group-id`, or `--group-search` alongside `--in`.
 
 ```bash
-keycloak_attribute_editor.py --in mygroup_edited.json --dry-run
+keycloak_group_attribute_editor.py --in mygroup_edited.json --dry-run
 ```
 
 The input file is also validated against the minimum required Keycloak structure before any API call is made. If differences are found, the expected final state is saved to `mygroup_dryrun_YYYYMMDDHHMM.json` unless `--no-out` is set.
@@ -109,7 +135,7 @@ Reads the current group, diffs it against the input file, shows the expected res
 The target group is identified by the **`id` field inside the `--in` file**.
 
 ```bash
-keycloak_attribute_editor.py --in mygroup_edited.json
+keycloak_group_attribute_editor.py --in mygroup_edited.json
 ```
 
 Output on confirm:
@@ -132,22 +158,22 @@ All done.
 
 ```
 1.  Read current state to a file
-    keycloak_attribute_editor.py --group-path /mygroup
+    keycloak_group_attribute_editor.py --group-path /mygroup
     # or find the group interactively:
-    keycloak_attribute_editor.py --group-search mygroup
+    keycloak_group_attribute_editor.py --group-search mygroup
 
 2.  Edit the exported JSON file in your editor of choice
     # The file contains 'id' and 'path' — these identify the group in
     # subsequent dry-run and write commands automatically.
 
 3.  (Optional) Preview changes without writing
-    keycloak_attribute_editor.py --in mygroup_YYYYMMDDHHMM.json --dry-run
+    keycloak_group_attribute_editor.py --in mygroup_YYYYMMDDHHMM.json --dry-run
 
 4.  Apply changes
-    keycloak_attribute_editor.py --in mygroup_YYYYMMDDHHMM.json
+    keycloak_group_attribute_editor.py --in mygroup_YYYYMMDDHHMM.json
 
 5.  If something goes wrong, restore from the auto-created backup
-    keycloak_attribute_editor.py --in mygroup_backup_YYYYMMDDHHMM.json
+    keycloak_group_attribute_editor.py --in mygroup_backup_YYYYMMDDHHMM.json
 ```
 
 ---
