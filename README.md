@@ -4,6 +4,12 @@ A command-line tool for safely reading and editing Keycloak group attributes whe
 
 ---
 
+## Disclaimer
+
+This tool was written collaboratively with AI: Claud Code - Claude Sonnet 4.6
+
+---
+
 ## Requirements
 
 - Python 3.8+
