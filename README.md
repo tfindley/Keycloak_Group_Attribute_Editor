@@ -1,4 +1,4 @@
-# keycloak_attribute_editor.py
+# keycloak_group_attribute_editor.py
 
 A command-line tool for safely reading and editing Keycloak group attributes when the Web UI is uncooperative. Supports a read → review → write workflow with colourised diffs and automatic backups.
 
