@@ -107,9 +107,17 @@ def header(text: str) -> None:
     print(c(f"{'='*3} {text} {'='*3}", BOLD))
 
 
-def strip_access(group: dict) -> dict:
-    """Return a copy of the group dict with the 'access' key removed."""
-    return {k: v for k, v in group.items() if k != "access"}
+_TRANSIENT_KEYS = {"access", "subGroups"}
+
+
+def strip_transient(group: dict) -> dict:
+    """Return a copy of the group dict without transient/non-editable keys.
+
+    Stripped keys:
+      - ``access``    — reflects the calling account's permissions, not the group
+      - ``subGroups`` — child groups cannot be edited via the parent's PUT
+    """
+    return {k: v for k, v in group.items() if k not in _TRANSIENT_KEYS}
 
 
 def print_access(group: dict) -> None:
@@ -121,6 +129,31 @@ def print_access(group: dict) -> None:
     header("Current user permissions (access)")
     print_json(access)
     print()
+
+
+def print_subgroup_tree(group: dict) -> None:
+    """Print a visual tree of child groups (if any) beneath this group."""
+    children = group.get("subGroups", [])
+    if not children:
+        return
+    header(f"Subgroups of {group['name']!r}")
+    print(c("  (subGroups are stripped from exported JSON — edit each child separately)", DIM))
+    _print_tree(children, prefix="  ")
+    print()
+
+
+def _print_tree(groups: list, prefix: str = "") -> None:
+    """Recursively render a list of subgroup dicts as a Unicode tree."""
+    for i, g in enumerate(groups):
+        is_last = i == len(groups) - 1
+        connector = "\u2514\u2500\u2500 " if is_last else "\u251c\u2500\u2500 "
+        name = c(g.get("name", "(unnamed)"), CYAN)
+        gid  = c(g.get("id", ""), DIM)
+        print(f"{prefix}{connector}{name}  {gid}")
+        children = g.get("subGroups", [])
+        if children:
+            extension = "    " if is_last else "\u2502   "
+            _print_tree(children, prefix=prefix + extension)
 
 
 # ---------------------------------------------------------------------------
@@ -544,12 +577,13 @@ def main() -> None:
     if mode == "read":
         if args.show_access:
             print_access(current)
+        print_subgroup_tree(current)
         header("Current group JSON")
-        print_json(strip_access(current))
+        print_json(strip_transient(current))
         print()
         if not args.no_out:
             out = args.outfile or f"{group_name}_{ts()}.json"
-            write_json(out, strip_access(current))
+            write_json(out, strip_transient(current))
         return
 
     # =========================================================================
@@ -560,12 +594,14 @@ def main() -> None:
     if args.show_access:
         print_access(current)
 
+    print_subgroup_tree(current)
+
     header("Diff: current → incoming")
-    has_diff = show_diff(strip_access(current), strip_access(incoming))
+    has_diff = show_diff(strip_transient(current), strip_transient(incoming))
     print()
 
     header("Expected final JSON")
-    print_json(strip_access(incoming))
+    print_json(strip_transient(incoming))
     print()
 
     # ---- DRY-RUN ------------------------------------------------------------
@@ -573,7 +609,7 @@ def main() -> None:
         print(c("Dry-run: no changes written.", YELLOW))
         if not args.no_out and has_diff:
             out = args.outfile or f"{group_name}_dryrun_{ts()}.json"
-            write_json(out, incoming)
+            write_json(out, strip_transient(incoming))
         return
 
     # ---- WRITE --------------------------------------------------------------
@@ -597,13 +633,13 @@ def main() -> None:
     if not args.no_out:
         backup = args.outfile or f"{group_name}_backup_{ts()}.json"
         print(f"Creating backup: {backup}")
-        write_json(backup, strip_access(current))
+        write_json(backup, strip_transient(current))
 
     # Apply
     print("Applying changes to Keycloak …")
     try:
         put_group(args.base_url, args.realm, token, group_id,
-                  incoming, args.timeout, verify)
+                  strip_transient(incoming), args.timeout, verify)
     except requests.HTTPError as exc:
         body = exc.response.text if exc.response is not None else "n/a"
         print_access(current)
