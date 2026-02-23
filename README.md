@@ -97,7 +97,7 @@ keycloak_group_attribute_editor.py --group-path /mygroup --show-access
 
 When a group has child groups, the script displays a tree in the terminal:
 
-```
+```plaintext
 === Subgroups of 'ParentGroup' ===
   (subGroups are stripped from exported JSON — edit each child separately)
   ├── ChildGroup1  a1b2c3d4-...
@@ -140,7 +140,7 @@ keycloak_group_attribute_editor.py --in mygroup_edited.json
 
 Output on confirm:
 
-```
+```plaintext
 Creating backup: mygroup_backup_202402201431.json
 Applying changes to Keycloak …
   Done.
@@ -156,25 +156,23 @@ All done.
 
 ## Typical Workflow
 
-```
-1.  Read current state to a file
-    keycloak_group_attribute_editor.py --group-path /mygroup
-    # or find the group interactively:
-    keycloak_group_attribute_editor.py --group-search mygroup
+1. Read current state to a file
+   keycloak_group_attribute_editor.py --group-path /mygroup
+   or find the group interactively:
+   keycloak_group_attribute_editor.py --group-search mygroup
 
-2.  Edit the exported JSON file in your editor of choice
-    # The file contains 'id' and 'path' — these identify the group in
-    # subsequent dry-run and write commands automatically.
+2. Edit the exported JSON file in your editor of choice
+   The file contains 'id' and 'path' — these identify the group in
+   subsequent dry-run and write commands automatically.
 
-3.  (Optional) Preview changes without writing
-    keycloak_group_attribute_editor.py --in mygroup_YYYYMMDDHHMM.json --dry-run
+3. (Optional) Preview changes without writing
+   keycloak_group_attribute_editor.py --in mygroup_YYYYMMDDHHMM.json --dry-run
 
-4.  Apply changes
-    keycloak_group_attribute_editor.py --in mygroup_YYYYMMDDHHMM.json
+4. Apply changes
+   keycloak_group_attribute_editor.py --in mygroup_YYYYMMDDHHMM.json
 
-5.  If something goes wrong, restore from the auto-created backup
-    keycloak_group_attribute_editor.py --in mygroup_backup_YYYYMMDDHHMM.json
-```
+5. If something goes wrong, restore from the auto-created backup
+   keycloak_group_attribute_editor.py --in mygroup_backup_YYYYMMDDHHMM.json
 
 ---
 
@@ -182,9 +180,9 @@ All done.
 
 | Situation          | Default filename                    |
 |--------------------|-------------------------------------|
-| Read mode export   | `<group>_YYYYMMDDHHMM.json`        |
-| Dry-run preview    | `<group>_dryrun_YYYYMMDDHHMM.json` |
-| Write mode backup  | `<group>_backup_YYYYMMDDHHMM.json` |
+| Read mode export   | `<group>_YYYYMMDDHHMM.json`         |
+| Dry-run preview    | `<group>_dryrun_YYYYMMDDHHMM.json`  |
+| Write mode backup  | `<group>_backup_YYYYMMDDHHMM.json`  |
 
 Override with `--out <path>`. Suppress file output entirely with `--no-out`.
 
@@ -192,7 +190,7 @@ Override with `--out <path>`. Suppress file output entirely with `--no-out`.
 
 ## All CLI Options
 
-```
+```plaintext
 target (read mode — exactly one required; must NOT be used with --in):
   --group-path PATH     Group hierarchy path, e.g. /Parent/Child/GrandChild.
                         A single segment targets a top-level group.

@@ -29,7 +29,7 @@ Let me chronologically analyze this conversation to create a thorough summary.
 
 10. **Sub-group support planning**: User wanted subgroup support. Planned `--group-path` and `--group-id` to replace `--group-name`.
 
-11. **Sub-group implementation**: 
+11. **Sub-group implementation**:
     - Replaced `fetch_group()` with `fetch_group_by_id()` and `fetch_group_by_path()`
     - Added `--group-path` and `--group-id` as mutually exclusive required group
     - Removed `--group-name`
@@ -45,7 +45,7 @@ Let me chronologically analyze this conversation to create a thorough summary.
     - Mode-based validation in `main()`
     - `incoming: dict = {}` initializer for type checker
 
-14. **Files**: 
+14. **Files**:
     - Main script: `/home/tristan/dev/python3/kc_group_query/attrib_editor/keycloak_attribute_editor.py`
     - README: `/home/tristan/dev/python3/kc_group_query/attrib_editor/README.md`
 
@@ -59,6 +59,7 @@ Let me chronologically analyze this conversation to create a thorough summary.
 The last /review command triggered the summarization request - no actual review was done since there's no git repo or gh CLI.
 
 Summary:
+
 1. Primary Request and Intent:
    The user needed a Python3 CLI tool to read, diff, and write Keycloak group attributes via the Admin REST API (the WebUI was broken). The tool evolved significantly over the conversation through multiple feature additions:
    - Initial: Three-mode tool (read/dry-run/write) with color output, unified diff, file I/O, env var + CLI arg support
@@ -86,6 +87,7 @@ Summary:
      - `main()`: mode validation, authenticate, fetch (mode-dependent), read/dryrun/write branches
 
      Key current function signatures:
+
      ```python
      def fetch_group_by_id(base_url, realm, token, group_id, timeout, verify) -> dict
      def fetch_group_by_path(base_url, realm, token, path, timeout, verify) -> dict
@@ -98,6 +100,7 @@ Summary:
      ```
 
      Key `_REQUIRED_KEYS`:
+
      ```python
      _REQUIRED_KEYS: list[tuple[str, type]] = [
          ("id",          str),
@@ -109,6 +112,7 @@ Summary:
      ```
 
      Key mode/target validation in `main()`:
+
      ```python
      has_target = bool(args.group_path or args.group_id or args.group_search)
      has_input  = bool(args.infile)
@@ -122,6 +126,7 @@ Summary:
      ```
 
      Dry-run/write fetch block (target from file):
+
      ```python
      incoming: dict = {}   # initialised here for the type checker
      # ...
@@ -174,7 +179,7 @@ Summary:
    1. `validate_group_json()` with `_REQUIRED_KEYS` checking `id`, `name`, `attributes`, `realmRoles`, `clientRoles`
    2. `--group-search` with `search_groups()` and `interactive_select_group()` functions
    3. Write/dry-run mode no longer accepts target flags — the `--in` file's `id` field drives the Keycloak fetch
-   
+
    All changes were applied to both `keycloak_attribute_editor.py` and `README.md`. The final Pyright diagnostic (`incoming` possibly unbound) was resolved with `incoming: dict = {}` initialisation before the mode branch.
 
 9. Optional Next Step:
