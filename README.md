@@ -1,6 +1,6 @@
-# keycloak_group_attribute_editor.py
+# keycloak_attribute_editor.py
 
-A command-line tool for safely reading and editing Keycloak group attributes when the Web UI is uncooperative. Supports a read → review → write workflow with colourised diffs and automatic backups.
+A command-line tool for safely reading and editing Keycloak group and user attributes when the Web UI is uncooperative. Supports a read → review → write workflow with colourised diffs and automatic backups.
 
 ---
 
@@ -38,8 +38,9 @@ The script authenticates with the **Client Credentials** grant (service account)
 1. Open the client → **Service account roles** tab
 2. Click **Assign role**, filter by client `realm-management`
 3. Add **`manage-groups`** (and `view-groups` / `query-groups` if they are separate in your version)
+4. For user management, also add **`manage-users`** (and `view-users` / `query-users`)
 
-> The minimum required is `manage-groups` from the `realm-management` client role set.
+> The minimum for groups is `manage-groups`; for users it is `manage-users`. Both are from the `realm-management` client role set.
 
 ---
 
@@ -62,36 +63,56 @@ Recommended: store these in a `.env` file and `export` them in your shell sessio
 
 ### Mode 1 — Read
 
-Fetches the current group JSON from Keycloak and prints it. Saves it to a timestamped file by default. Requires exactly one target flag.
+Fetches the current group or user JSON from Keycloak and prints it. Saves it to a timestamped file by default. Requires exactly one target flag.
+
+#### Groups
 
 ```bash
 # Top-level group by path — writes mygroup_202402201430.json
-keycloak_group_attribute_editor.py --group-path /mygroup
+keycloak_attribute_editor.py --group-path /mygroup
 
 # Subgroup (any depth)
-keycloak_group_attribute_editor.py --group-path /ParentGroup/ChildGroup
-keycloak_group_attribute_editor.py --group-path /ParentGroup/ChildGroup/GrandChildGroup
+keycloak_attribute_editor.py --group-path /ParentGroup/ChildGroup
+keycloak_attribute_editor.py --group-path /ParentGroup/ChildGroup/GrandChildGroup
 
 # Direct access by UUID (fastest — copy the 'id' field from any exported JSON)
-keycloak_group_attribute_editor.py --group-id 658b8299-8e37-42ee-b736-a7742faf2a34
+keycloak_attribute_editor.py --group-id 658b8299-8e37-42ee-b736-a7742faf2a34
 
 # Interactive search by partial name
-keycloak_group_attribute_editor.py --group-search bioimaging
+keycloak_attribute_editor.py --group-search bioimaging
 
 # Override output filename
-keycloak_group_attribute_editor.py --group-path /mygroup --out mygroup_current.json
+keycloak_attribute_editor.py --group-path /mygroup --out mygroup_current.json
 
 # Print only, no file written
-keycloak_group_attribute_editor.py --group-path /mygroup --no-out
+keycloak_attribute_editor.py --group-path /mygroup --no-out
 
 # Also show the current user's permission level for this group
-keycloak_group_attribute_editor.py --group-path /mygroup --show-access
+keycloak_attribute_editor.py --group-path /mygroup --show-access
 ```
 
-> **Note on stripped fields:** Two keys are **always stripped from exported/saved JSON files** and from the PUT payload sent to Keycloak:
+#### Users
+
+```bash
+# Direct access by UUID
+keycloak_attribute_editor.py --user-id 3a7c1e9f-1234-5678-9abc-def012345678
+
+# Interactive search by username, email, first or last name
+keycloak_attribute_editor.py --user-search jsmith
+```
+
+> **Note on stripped fields:** Certain keys are **always stripped from exported/saved JSON files** and from the PUT payload:
 >
-> - **`access`** — reflects the calling account's permissions, not the group definition. Including it would cause false diffs and corrupt round-trips. Use `--show-access` to view it on screen.
-> - **`subGroups`** — child groups cannot be created or modified via the parent group's PUT endpoint. Sending `subGroups` in the payload can cause unintended side effects. If the group has children, a tree is printed in the terminal so you can see them; edit each child separately by targeting it with `--group-path` or `--group-id`.
+> For **groups**:
+>
+> - **`access`** — reflects the calling account's permissions, not the group definition. Use `--show-access` to view it on screen.
+> - **`subGroups`** — child groups cannot be modified via the parent's PUT endpoint. A tree is printed in the terminal instead; edit each child separately with `--group-path` or `--group-id`.
+>
+> For **users**:
+>
+> - **`access`** — same as above.
+> - **`userProfileMetadata`** — read-only schema metadata returned by the server.
+> - **`credentials`** — credential hashes are stripped to avoid saving sensitive data to disk.
 
 ### Subgroups
 
@@ -110,32 +131,32 @@ To edit a child group, target it directly:
 
 ```bash
 # By path
-keycloak_group_attribute_editor.py --group-path /ParentGroup/ChildGroup1
+keycloak_attribute_editor.py --group-path /ParentGroup/ChildGroup1
 
 # By UUID (copy the id shown in the tree)
-keycloak_group_attribute_editor.py --group-id a1b2c3d4-...
+keycloak_attribute_editor.py --group-id a1b2c3d4-...
 ```
 
 ### Mode 2 — Dry-run
 
-Reads the current group from Keycloak, compares it against a local JSON file, and shows a colourised diff. **No changes are written.**
+Reads the current group or user from Keycloak, compares it against a local JSON file, and shows a colourised diff. **No changes are written.**
 
-The target group is identified by the **`id` field inside the `--in` file** — do not pass `--group-path`, `--group-id`, or `--group-search` alongside `--in`.
+The target is identified by the **`id` field inside the `--in` file**. The entity type (group vs user) is auto-detected from the file contents — do not pass any target flags alongside `--in`.
 
 ```bash
-keycloak_group_attribute_editor.py --in mygroup_edited.json --dry-run
+keycloak_attribute_editor.py --in mygroup_edited.json --dry-run
 ```
 
 The input file is also validated against the minimum required Keycloak structure before any API call is made. If differences are found, the expected final state is saved to `mygroup_dryrun_YYYYMMDDHHMM.json` unless `--no-out` is set.
 
 ### Mode 3 — Write
 
-Reads the current group, diffs it against the input file, shows the expected result, then **prompts for confirmation** before writing. A timestamped backup of the original is created automatically before any changes are applied.
+Reads the current group or user, diffs it against the input file, shows the expected result, then **prompts for confirmation** before writing. A timestamped backup of the original is created automatically before any changes are applied.
 
-The target group is identified by the **`id` field inside the `--in` file**.
+The target is identified by the **`id` field inside the `--in` file** (entity type auto-detected).
 
 ```bash
-keycloak_group_attribute_editor.py --in mygroup_edited.json
+keycloak_attribute_editor.py --in mygroup_edited.json
 ```
 
 Output on confirm:
@@ -157,32 +178,34 @@ All done.
 ## Typical Workflow
 
 1. Read current state to a file
-   keycloak_group_attribute_editor.py --group-path /mygroup
+   keycloak_attribute_editor.py --group-path /mygroup
    or find the group interactively:
-   keycloak_group_attribute_editor.py --group-search mygroup
+   keycloak_attribute_editor.py --group-search mygroup
 
 2. Edit the exported JSON file in your editor of choice
    The file contains 'id' and 'path' — these identify the group in
    subsequent dry-run and write commands automatically.
 
 3. (Optional) Preview changes without writing
-   keycloak_group_attribute_editor.py --in mygroup_YYYYMMDDHHMM.json --dry-run
+   keycloak_attribute_editor.py --in mygroup_YYYYMMDDHHMM.json --dry-run
 
 4. Apply changes
-   keycloak_group_attribute_editor.py --in mygroup_YYYYMMDDHHMM.json
+   keycloak_attribute_editor.py --in mygroup_YYYYMMDDHHMM.json
 
 5. If something goes wrong, restore from the auto-created backup
-   keycloak_group_attribute_editor.py --in mygroup_backup_YYYYMMDDHHMM.json
+   keycloak_attribute_editor.py --in mygroup_backup_YYYYMMDDHHMM.json
 
 ---
 
 ## Output File Naming
 
-| Situation          | Default filename                    |
-|--------------------|-------------------------------------|
-| Read mode export   | `<group>_YYYYMMDDHHMM.json`         |
-| Dry-run preview    | `<group>_dryrun_YYYYMMDDHHMM.json`  |
-| Write mode backup  | `<group>_backup_YYYYMMDDHHMM.json`  |
+| Situation          | Default filename                          |
+|--------------------|-------------------------------------------|
+| Read mode export   | `<name>_YYYYMMDDHHMM.json`                |
+| Dry-run preview    | `<name>_dryrun_YYYYMMDDHHMM.json`         |
+| Write mode backup  | `<name>_backup_YYYYMMDDHHMM.json`         |
+
+Where `<name>` is the group name or username.
 
 Override with `--out <path>`. Suppress file output entirely with `--no-out`.
 
@@ -200,6 +223,9 @@ target (read mode — exactly one required; must NOT be used with --in):
                         list; auto-selects if only one match is found.
                         Note: older Keycloak versions may only return
                         top-level groups in search results.
+  --user-id UUID        Keycloak user UUID for direct access.
+  --user-search TERM    Partial username, email, first or last name.
+                        Presents an interactive numbered list.
 
 connection (required — env var or flag):
   --base-url URL        Keycloak base URL         (env: KC_BASE_URL)
@@ -209,16 +235,15 @@ connection (required — env var or flag):
 
 optional:
   --in FILE             Input JSON file. Triggers dry-run/write mode.
-                        The group target is read from the file's 'id' field —
+                        The target is read from the file's 'id' field and
+                        entity type (group/user) is auto-detected —
                         do not combine with a target flag.
-                        File is validated against the minimum Keycloak
-                        GroupRepresentation structure before any API call.
   --out FILE            Override output/backup file path
   --no-out              Disable all file output
   --dry-run             Simulate only; no writes to Keycloak
-  --show-access         Print the current user's 'access' permissions block
-                        above the group JSON output. Also shown automatically
-                        on write failure as a diagnostic aid.
+  --show-access         Print the 'access' permissions block above the
+                        JSON output. Also shown on write failure as a
+                        diagnostic aid.
   --timeout N           HTTP timeout in seconds (default: 30)
   --insecure            Disable TLS certificate verification
   --color auto|always|never
