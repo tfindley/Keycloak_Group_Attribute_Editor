@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-keycloak_attribute_editor.py — Read / diff / write Keycloak group attributes.
+keycloak_attribute_editor.py — Read / diff / write Keycloak group and user attributes.
 
 Modes (auto-detected from arguments):
-  Read    : no --in          → print current group JSON, optionally save to file
+  Read    : no --in          → print current group/user JSON, optionally save to file
   Dry-run : --in + --dry-run → show diff between current and file, no writes
   Write   : --in             → show diff, confirm, backup original, apply changes
 """
@@ -15,7 +15,7 @@ import json
 import os
 import re
 import sys
-from typing import NoReturn
+from typing import Callable, NoReturn
 
 try:
     import requests
@@ -107,22 +107,28 @@ def header(text: str) -> None:
     print(c(f"{'='*3} {text} {'='*3}", BOLD))
 
 
-_TRANSIENT_KEYS = {"access", "subGroups"}
+_GROUP_TRANSIENT_KEYS = {"access", "subGroups"}
+_USER_TRANSIENT_KEYS = {"access", "userProfileMetadata", "credentials"}
 
 
-def strip_transient(group: dict) -> dict:
-    """Return a copy of the group dict without transient/non-editable keys.
+def strip_transient(data: dict, transient_keys: set = _GROUP_TRANSIENT_KEYS) -> dict:
+    """Return a copy of the dict without transient/non-editable keys.
 
-    Stripped keys:
-      - ``access``    — reflects the calling account's permissions, not the group
-      - ``subGroups`` — child groups cannot be edited via the parent's PUT
+    Group transient keys:
+      - ``access``              — reflects the calling account's permissions
+      - ``subGroups``           — child groups cannot be edited via the parent's PUT
+
+    User transient keys:
+      - ``access``              — reflects the calling account's permissions
+      - ``userProfileMetadata`` — read-only schema metadata from the server
+      - ``credentials``         — credential hashes must not be saved to disk
     """
-    return {k: v for k, v in group.items() if k not in _TRANSIENT_KEYS}
+    return {k: v for k, v in data.items() if k not in transient_keys}
 
 
-def print_access(group: dict) -> None:
-    """Print the 'access' block from a group response, if present."""
-    access = group.get("access")
+def print_access(data: dict) -> None:
+    """Print the 'access' block from a group or user response, if present."""
+    access = data.get("access")
     if access is None:
         print(c("  (no access block in response)", DIM))
         return
@@ -162,7 +168,7 @@ def _print_tree(groups: list, prefix: str = "") -> None:
 
 def get_token(base_url: str, realm: str, client_id: str, client_secret: str,
               timeout: int, verify: bool) -> str:
-    url = f"{base_url.rstrip('/')}/realms/{realm}/protocol/openid-connect/token"
+    url = f"{base_url}/realms/{realm}/protocol/openid-connect/token"
     resp = requests.post(
         url,
         data={
@@ -177,10 +183,11 @@ def get_token(base_url: str, realm: str, client_id: str, client_secret: str,
     return resp.json()["access_token"]
 
 
-def fetch_group_by_id(base_url: str, realm: str, token: str, group_id: str,
-                      timeout: int, verify: bool) -> dict:
-    """Return the full group representation for a known Keycloak group UUID."""
-    url = f"{base_url.rstrip('/')}/admin/realms/{realm}/groups/{group_id}"
+def fetch_entity_by_id(base_url: str, realm: str, token: str,
+                       entity_id: str, url_segment: str,
+                       timeout: int, verify: bool) -> dict:
+    """Return the full representation for a Keycloak entity (group or user) by UUID."""
+    url = f"{base_url}/admin/realms/{realm}/{url_segment}/{entity_id}"
     headers = {"Authorization": f"Bearer {token}"}
     resp = requests.get(url, headers=headers, timeout=timeout, verify=verify)
     resp.raise_for_status()
@@ -199,7 +206,7 @@ def fetch_group_by_path(base_url: str, realm: str, token: str, path: str,
         die("--group-path must not be empty.")
 
     # Find the root top-level group by exact name search
-    base = f"{base_url.rstrip('/')}/admin/realms/{realm}/groups"
+    base = f"{base_url}/admin/realms/{realm}/groups"
     headers = {"Authorization": f"Bearer {token}"}
     # Keycloak ≥17 supports exact=true; older releases return a substring match
     resp = requests.get(
@@ -217,7 +224,7 @@ def fetch_group_by_path(base_url: str, realm: str, token: str, path: str,
         die(f"Multiple top-level groups named {segments[0]!r} — use --group-id to be unambiguous.")
 
     # Fetch full representation of the root
-    current = fetch_group_by_id(base_url, realm, token, matches[0]["id"], timeout, verify)
+    current = fetch_entity_by_id(base_url, realm, token, matches[0]["id"], "groups", timeout, verify)
 
     # Descend through any remaining path segments
     for segment in segments[1:]:
@@ -233,19 +240,20 @@ def fetch_group_by_path(base_url: str, realm: str, token: str, path: str,
                 f"Subgroup {segment!r} not found under {current['name']!r}.\n"
                 f"  Available children: {available or ['(none)']}"
             )
-        current = fetch_group_by_id(base_url, realm, token, match["id"], timeout, verify)
+        current = fetch_entity_by_id(base_url, realm, token, match["id"], "groups", timeout, verify)
 
     return current
 
 
-def search_groups(base_url: str, realm: str, token: str, term: str,
-                  timeout: int, verify: bool) -> list:
-    """Return groups whose name contains `term` (Keycloak substring search).
+def search_entities(base_url: str, realm: str, token: str, term: str,
+                    url_segment: str, timeout: int, verify: bool) -> list:
+    """Return entities whose name/username contains `term` (Keycloak substring search).
 
-    Note: older Keycloak versions may only return top-level groups; newer
+    For groups: older Keycloak versions may only return top-level groups; newer
     versions search recursively. The path field in results shows hierarchy.
+    For users: searches username, email, first name, and last name.
     """
-    url = f"{base_url.rstrip('/')}/admin/realms/{realm}/groups"
+    url = f"{base_url}/admin/realms/{realm}/{url_segment}"
     headers = {"Authorization": f"Bearer {token}"}
     resp = requests.get(
         url,
@@ -258,34 +266,56 @@ def search_groups(base_url: str, realm: str, token: str, term: str,
     return resp.json()
 
 
-def interactive_select_group(groups: list) -> dict:
-    """Present a numbered list of groups and return the one the user selects."""
-    if not groups:
-        die("No groups found matching the search term.")
-    if len(groups) == 1:
-        g = groups[0]
-        print(c(f"  One match: {g['name']}  {g.get('path', '')}", GREEN))
-        return g
+def _group_display(g: dict) -> str:
+    """Format a group dict for display: 'name  path'."""
+    name = g.get("name", "(unnamed)")
+    path = g.get("path", "")
+    return f"{name}  {path}" if path else name
+
+
+def _user_display(u: dict) -> str:
+    """Format a user dict as 'username  (First Last)  email'."""
+    parts = [u.get("username", "(unknown)")]
+    first = u.get("firstName", "")
+    last = u.get("lastName", "")
+    full = f"{first} {last}".strip()
+    if full:
+        parts.append(f"({full})")
+    email = u.get("email", "")
+    if email:
+        parts.append(email)
+    return "  ".join(parts)
+
+
+def interactive_select(items: list, label: str,
+                       display_fn: Callable[[dict], str]) -> dict:
+    """Present a numbered list and return the item the user selects."""
+    if not items:
+        die(f"No {label}s found matching the search term.")
+    if len(items) == 1:
+        print(c(f"  One match: {display_fn(items[0])}", GREEN))
+        return items[0]
     print()
-    for i, g in enumerate(groups, 1):
-        print(f"  [{i}] {c(g['name'], CYAN)}  {c(g.get('path', ''), DIM)}")
+    for i, item in enumerate(items, 1):
+        print(f"  [{i}] {c(display_fn(item), CYAN)}")
     print()
     while True:
         try:
-            raw = input(f"Select group [1-{len(groups)}] or 'q' to quit: ").strip()
+            raw = input(f"Select {label} [1-{len(items)}] or 'q' to quit: ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             die("Aborted.")
         if raw.lower() == "q":
             die("Aborted.")
-        if raw.isdigit() and 1 <= int(raw) <= len(groups):
-            return groups[int(raw) - 1]
-        print(c(f"  Invalid — enter a number between 1 and {len(groups)}.", YELLOW))
+        if raw.isdigit() and 1 <= int(raw) <= len(items):
+            return items[int(raw) - 1]
+        print(c(f"  Invalid — enter a number between 1 and {len(items)}.", YELLOW))
 
 
-def put_group(base_url: str, realm: str, token: str, group_id: str,
-              data: dict, timeout: int, verify: bool) -> None:
-    url = f"{base_url.rstrip('/')}/admin/realms/{realm}/groups/{group_id}"
+def put_entity(base_url: str, realm: str, token: str,
+               entity_id: str, url_segment: str,
+               data: dict, timeout: int, verify: bool) -> None:
+    url = f"{base_url}/admin/realms/{realm}/{url_segment}/{entity_id}"
     headers = {
         "Authorization": f"Bearer {token}",
         "Content-Type":  "application/json",
@@ -347,7 +377,7 @@ def read_json(path: str) -> dict:
         die(f"Invalid JSON in {path}: {exc}")
 
 
-_REQUIRED_KEYS: list[tuple[str, type]] = [
+_REQUIRED_GROUP_KEYS: list[tuple[str, type]] = [
     ("id",          str),
     ("name",        str),
     ("attributes",  dict),
@@ -355,13 +385,19 @@ _REQUIRED_KEYS: list[tuple[str, type]] = [
     ("clientRoles", dict),
 ]
 
+_REQUIRED_USER_KEYS: list[tuple[str, type]] = [
+    ("id",       str),
+    ("username", str),
+]
 
-def validate_group_json(data: dict, path: str) -> None:
-    """Verify that data contains the minimum structure for a Keycloak GroupRepresentation."""
+
+def validate_entity_json(data: dict, path: str,
+                         required_keys: list[tuple[str, type]]) -> None:
+    """Verify that data contains the minimum structure for a Keycloak entity."""
     if not isinstance(data, dict):
         die(f"{path}: expected a JSON object at the top level.")
     errors = []
-    for key, expected_type in _REQUIRED_KEYS:
+    for key, expected_type in required_keys:
         if key not in data:
             errors.append(f"  missing key: {key!r}")
         elif not isinstance(data[key], expected_type):
@@ -369,10 +405,18 @@ def validate_group_json(data: dict, path: str) -> None:
                 f"  {key!r}: expected {expected_type.__name__}, "
                 f"got {type(data[key]).__name__}"
             )
-        elif key in ("id", "name") and not data[key].strip():
+        elif expected_type is str and not data[key].strip():
             errors.append(f"  {key!r}: must not be empty")
     if errors:
         die(f"Input file {path!r} failed structure validation:\n" + "\n".join(errors))
+
+
+def detect_entity_type(data: dict) -> str:
+    """Detect whether a JSON dict represents a user or a group.
+
+    Users have a ``username`` key; groups do not.
+    """
+    return "user" if "username" in data else "group"
 
 
 # ---------------------------------------------------------------------------
@@ -382,34 +426,30 @@ def validate_group_json(data: dict, path: str) -> None:
 def parse_args() -> argparse.Namespace:
     env = os.environ
     p = argparse.ArgumentParser(
-        description="Read / diff / write Keycloak group attributes.",
+        description="Read / diff / write Keycloak group and user attributes.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Modes (auto-detected):
-  Read    : no --in              Print current group JSON; optionally save to file.
-                                 Requires --group-path, --group-id, or --group-search.
+  Read    : no --in              Print current group/user JSON; optionally save.
+                                 Requires a --group-* or --user-* target flag.
   Dry-run : --in + --dry-run     Diff Keycloak vs file; no writes.
                                  Target is read from the --in file's 'id' field.
+                                 Entity type (group/user) is auto-detected.
   Write   : --in (no --dry-run)  Diff, confirm, backup, apply.
                                  Target is read from the --in file's 'id' field.
 
-Examples:
-  # Read current state of "mygroup" to a file
+Group examples:
   %(prog)s --group-path /mygroup
-
-  # Find a group interactively by partial name
   %(prog)s --group-search bioimaging
-
-  # Read a subgroup by path
   %(prog)s --group-path /ParentGroup/ChildGroup
-
-  # Read a group directly by UUID (copy 'id' from any exported JSON)
   %(prog)s --group-id 658b8299-8e37-42ee-b736-a7742faf2a34
 
-  # Preview changes from edited.json (dry-run — target inferred from file)
-  %(prog)s --in edited.json --dry-run
+User examples:
+  %(prog)s --user-search jsmith
+  %(prog)s --user-id 3a7c1e9f-...
 
-  # Apply changes (target inferred from file's 'id' field)
+Dry-run / write (entity type auto-detected from file):
+  %(prog)s --in edited.json --dry-run
   %(prog)s --in edited.json
 """,
     )
@@ -438,6 +478,10 @@ Examples:
                              "The 'id' field is present in every exported JSON. Read mode only.")
     target.add_argument("--group-search", dest="group_search", default=None,
                         help="Partial group name for interactive selection. Read mode only.")
+    target.add_argument("--user-id", dest="user_id", default=None,
+                        help="Keycloak user UUID for direct access. Read mode only.")
+    target.add_argument("--user-search", dest="user_search", default=None,
+                        help="Partial username/email/name for interactive selection. Read mode only.")
 
     # Input / output
     p.add_argument("--in",    dest="infile",  default=None,
@@ -451,7 +495,7 @@ Examples:
     p.add_argument("--dry-run", type=str2bool, nargs="?", const=True, default=False,
                    help="Simulate only — no writes. Accepts true/false.")
     p.add_argument("--show-access", action="store_true",
-                   help="Print the 'access' permissions block above the group JSON output")
+                   help="Print the 'access' permissions block above the JSON output")
 
     # Display
     p.add_argument("--color", choices=["auto", "always", "never"], default="auto",
@@ -481,24 +525,35 @@ def main() -> None:
     if missing:
         die("Missing required arguments (or env vars): " + "  ".join(missing))
 
+    args.base_url = args.base_url.rstrip("/")
+
     if args.insecure:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
     verify = not args.insecure
 
     # ---- Mode and target validation -----------------------------------------
-    has_target = bool(args.group_path or args.group_id or args.group_search)
-    has_input  = bool(args.infile)
+    has_group_target = bool(args.group_path or args.group_id or args.group_search)
+    has_user_target  = bool(args.user_id or args.user_search)
+    has_target       = has_group_target or has_user_target
+    has_input        = bool(args.infile)
 
     if has_input and has_target:
         die(
-            "In dry-run/write mode the target group is identified by the 'id' field\n"
-            "inside the --in file. Do not pass --group-path, --group-id, or\n"
-            "--group-search alongside --in."
+            "In dry-run/write mode the target is identified by the 'id' field\n"
+            "inside the --in file. Do not pass target flags alongside --in."
         )
     if not has_input and not has_target:
-        die("Read mode requires one of: --group-path, --group-id, or --group-search.")
+        die("Read mode requires a target flag (--group-* or --user-*).")
 
     mode = "read" if not has_input else ("dryrun" if args.dry_run else "write")
+
+    # Determine entity type for read mode (for --in mode, detected after file read)
+    if has_user_target:
+        entity_type = "user"
+    elif has_group_target:
+        entity_type = "group"
+    else:
+        entity_type = None  # will be set after reading --in file
 
     # ---- Authenticate -------------------------------------------------------
     print("Authenticating …")
@@ -511,35 +566,35 @@ def main() -> None:
         die(f"Connection error: {exc}")
     print(c("  OK", GREEN))
 
-    # ---- Fetch group (mode-dependent) ---------------------------------------
+    # ---- Fetch entity (mode-dependent) --------------------------------------
     incoming: dict = {}   # assigned in the else branch; initialised here for the type checker
 
     if mode == "read":
-        # Read mode: target provided by flag
+        # ----- Read mode: GROUP targets -----
         if args.group_id:
             print(f"Fetching group by id {args.group_id!r} …")
             try:
-                current = fetch_group_by_id(args.base_url, args.realm, token,
-                                            args.group_id, args.timeout, verify)
+                current = fetch_entity_by_id(args.base_url, args.realm, token,
+                                             args.group_id, "groups", args.timeout, verify)
             except requests.HTTPError as exc:
                 die(f"Failed to fetch group: {exc}")
 
         elif args.group_search:
             print(f"Searching for groups matching {args.group_search!r} …")
             try:
-                results = search_groups(args.base_url, args.realm, token,
-                                        args.group_search, args.timeout, verify)
+                results = search_entities(args.base_url, args.realm, token,
+                                          args.group_search, "groups", args.timeout, verify)
             except requests.HTTPError as exc:
                 die(f"Search failed: {exc}")
-            selected = interactive_select_group(results)
+            selected = interactive_select(results, "group", _group_display)
             print(f"Fetching full details for {selected['name']!r} …")
             try:
-                current = fetch_group_by_id(args.base_url, args.realm, token,
-                                            selected["id"], args.timeout, verify)
+                current = fetch_entity_by_id(args.base_url, args.realm, token,
+                                             selected["id"], "groups", args.timeout, verify)
             except requests.HTTPError as exc:
                 die(f"Failed to fetch group: {exc}")
 
-        else:
+        elif args.group_path:
             print(f"Fetching group {args.group_path!r} …")
             try:
                 current = fetch_group_by_path(args.base_url, args.realm, token,
@@ -547,29 +602,69 @@ def main() -> None:
             except requests.HTTPError as exc:
                 die(f"Failed to fetch group: {exc}")
 
+        # ----- Read mode: USER targets -----
+        elif args.user_id:
+            print(f"Fetching user by id {args.user_id!r} …")
+            try:
+                current = fetch_entity_by_id(args.base_url, args.realm, token,
+                                             args.user_id, "users", args.timeout, verify)
+            except requests.HTTPError as exc:
+                die(f"Failed to fetch user: {exc}")
+
+        else:  # args.user_search
+            print(f"Searching for users matching {args.user_search!r} …")
+            try:
+                results = search_entities(args.base_url, args.realm, token,
+                                          args.user_search, "users", args.timeout, verify)
+            except requests.HTTPError as exc:
+                die(f"Search failed: {exc}")
+            selected = interactive_select(results, "user", _user_display)
+            print(f"Fetching full details for {selected.get('username', '')!r} …")
+            try:
+                current = fetch_entity_by_id(args.base_url, args.realm, token,
+                                             selected["id"], "users", args.timeout, verify)
+            except requests.HTTPError as exc:
+                die(f"Failed to fetch user: {exc}")
+
     else:
         # Dry-run / write mode: read and validate the --in file first,
         # then fetch current state from Keycloak using the file's 'id' field.
         print(f"Reading input file: {args.infile}")
         incoming = read_json(args.infile)
-        validate_group_json(incoming, args.infile)
+        entity_type = detect_entity_type(incoming)
+
+        required_keys = _REQUIRED_USER_KEYS if entity_type == "user" else _REQUIRED_GROUP_KEYS
+        validate_entity_json(incoming, args.infile, required_keys)
         print(c("  OK", GREEN))
 
-        file_group_id = incoming["id"]
-        print(f"Fetching current state from Keycloak (id={file_group_id!r}) …")
+        file_id = incoming["id"]
+        url_segment = "users" if entity_type == "user" else "groups"
+        print(f"Fetching current {entity_type} from Keycloak (id={file_id!r}) …")
         try:
-            current = fetch_group_by_id(args.base_url, args.realm, token,
-                                        file_group_id, args.timeout, verify)
+            current = fetch_entity_by_id(args.base_url, args.realm, token,
+                                         file_id, url_segment, args.timeout, verify)
         except requests.HTTPError as exc:
-            die(f"Failed to fetch group: {exc}")
+            die(f"Failed to fetch {entity_type}: {exc}")
 
-    group_name = current["name"]
-    group_id   = current["id"]
-    print(c(f"  Found: {group_name!r}  id={group_id}", GREEN))
+    # ---- Entity-type-aware labels and keys ----------------------------------
+    assert entity_type is not None, "entity_type must be set by this point"
+    if entity_type == "user":
+        entity_name    = current.get("username", "(unknown)")
+        transient_keys = _USER_TRANSIENT_KEYS
+    else:
+        entity_name    = current["name"]
+        transient_keys = _GROUP_TRANSIENT_KEYS
+
+    entity_id = current["id"]
+    label     = entity_type.capitalize()   # "Group" or "User"
+
+    print(c(f"  Found: {entity_name!r}  id={entity_id}", GREEN))
+    print()
+    print(c(f"Mode: {mode.upper()}", BOLD) + "  |  " + c(f"{label}: {entity_name}", BOLD))
     print()
 
-    print(c(f"Mode: {mode.upper()}", BOLD) + "  |  " + c(f"Group: {group_name}", BOLD))
-    print()
+    # Pre-compute stripped versions to avoid redundant recomputation
+    current_clean = strip_transient(current, transient_keys)
 
     # =========================================================================
     # READ mode
@@ -577,39 +672,42 @@ def main() -> None:
     if mode == "read":
         if args.show_access:
             print_access(current)
-        print_subgroup_tree(current)
-        header("Current group JSON")
-        print_json(strip_transient(current))
+        if entity_type == "group":
+            print_subgroup_tree(current)
+        header(f"Current {entity_type} JSON")
+        print_json(current_clean)
         print()
         if not args.no_out:
-            out = args.outfile or f"{group_name}_{ts()}.json"
-            write_json(out, strip_transient(current))
+            out = args.outfile or f"{entity_name}_{ts()}.json"
+            write_json(out, current_clean)
         return
 
     # =========================================================================
     # DRYRUN / WRITE  (incoming already loaded and validated above)
     # =========================================================================
+    incoming_clean = strip_transient(incoming, transient_keys)
     print()
 
     if args.show_access:
         print_access(current)
 
-    print_subgroup_tree(current)
+    if entity_type == "group":
+        print_subgroup_tree(current)
 
     header("Diff: current → incoming")
-    has_diff = show_diff(strip_transient(current), strip_transient(incoming))
+    has_diff = show_diff(current_clean, incoming_clean)
     print()
 
     header("Expected final JSON")
-    print_json(strip_transient(incoming))
+    print_json(incoming_clean)
     print()
 
     # ---- DRY-RUN ------------------------------------------------------------
     if mode == "dryrun":
         print(c("Dry-run: no changes written.", YELLOW))
         if not args.no_out and has_diff:
-            out = args.outfile or f"{group_name}_dryrun_{ts()}.json"
-            write_json(out, strip_transient(incoming))
+            out = args.outfile or f"{entity_name}_dryrun_{ts()}.json"
+            write_json(out, incoming_clean)
         return
 
     # ---- WRITE --------------------------------------------------------------
@@ -617,7 +715,7 @@ def main() -> None:
         print(c("Nothing to write — no differences found.", YELLOW))
         return
 
-    print(c("WARNING: This will overwrite the group in Keycloak.", YELLOW + BOLD))
+    print(c(f"WARNING: This will overwrite the {entity_type} in Keycloak.", YELLOW + BOLD))
     try:
         answer = input("Apply changes? [y/N]: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
@@ -631,15 +729,16 @@ def main() -> None:
 
     # Backup original before writing
     if not args.no_out:
-        backup = args.outfile or f"{group_name}_backup_{ts()}.json"
+        backup = args.outfile or f"{entity_name}_backup_{ts()}.json"
         print(f"Creating backup: {backup}")
-        write_json(backup, strip_transient(current))
+        write_json(backup, current_clean)
 
     # Apply
+    url_segment = "users" if entity_type == "user" else "groups"
     print("Applying changes to Keycloak …")
     try:
-        put_group(args.base_url, args.realm, token, group_id,
-                  strip_transient(incoming), args.timeout, verify)
+        put_entity(args.base_url, args.realm, token, entity_id, url_segment,
+                   incoming_clean, args.timeout, verify)
     except requests.HTTPError as exc:
         body = exc.response.text if exc.response is not None else "n/a"
         print_access(current)
@@ -649,12 +748,12 @@ def main() -> None:
     # Verify by re-fetching
     print("Verifying (re-fetching from Keycloak) …")
     try:
-        verified = fetch_group_by_id(args.base_url, args.realm, token,
-                                     group_id, args.timeout, verify)
+        verified = fetch_entity_by_id(args.base_url, args.realm, token,
+                                      entity_id, url_segment, args.timeout, verify)
     except requests.HTTPError as exc:
         die(f"Verification fetch failed: {exc}")
     print()
-    header("Final group JSON (confirmed from Keycloak)")
+    header(f"Final {entity_type} JSON (confirmed from Keycloak)")
     print_json(verified)
     print()
     print(c("All done.", GREEN + BOLD))
